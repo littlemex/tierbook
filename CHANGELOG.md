@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* **`tierbook bind` fills `arm_harness`, `arm_version` and `arm_artifact` from other systems' per-request records.**
+  A join by request id over hop rows written by each system's own adapter (`perigraph_vllm.hops`, perigraph's
+  `integrations/vsr/replay_hops.py`), comparing strings only: the body digests of the required hops must be equal, each
+  required hop must have exactly one record, a completed 2xx answer, no dropped attributes, and the identities the hops
+  state must agree; a call may pin the record it received (`record`, required with `--require-record`). All or nothing,
+  and the per-arm rules run afterwards. Needed because the identities are known only where the bytes are (inside the
+  inference server, or at the last hop to a provider), and those systems already key their records by request id.
+
 * **Observation format 5 adds an opaque `arm_harness`.** `derive`, `check-observations` and `drift` refuse an arm whose
   rows name two harnesses, or one on some rows and none on others, by the same rule as `arm_version`; the policy
   records `arm_harness` (or `component_harnesses` for a cascade) only when the rows name one, `drift` refuses fresh rows

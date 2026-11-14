@@ -1,4 +1,4 @@
-"""The certification plane's verbs: `ingest`, `check-observations`, `check-provenance`, `power`, `derive`, `drift`,
+"""The certification plane's verbs: `ingest`, `bind`, `check-observations`, `check-provenance`, `power`, `derive`, `drift`,
 `export-policy`.
 
 Kept beside `cli.py` rather than inside it so the plane's door can be read on its own; `cli.main` registers these.
@@ -97,6 +97,26 @@ def cmd_ingest(args) -> int:
     n = write(obs, args.out, append=args.append)
     ungraded = sum(o.reason == "ungraded" for o in obs)
     print(f"wrote {n} observations to {args.out}" + (f" ({ungraded} ungraded)" if ungraded else ""))
+    return 0
+
+
+def cmd_bind(args) -> int:
+    """Fill each observation's harness, version and artifact from the records other systems kept about the same
+    request, joined by request id and compared as strings. All or nothing; see `tierbook.bind`."""
+    from tierbook.bind import bind, call_map, hop_index
+    from tierbook.observation import read, write
+
+    try:
+        rows = []
+        for path in args.hops:
+            rows += _rows(path)
+        out = bind(read(args.observations), call_map(_rows(args.calls)), hop_index(rows), tuple(args.require_hop),
+                   tuple(x for x in args.require_identity.split(",") if x), require_record=args.require_record)
+    except _refusals() as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return REFUSED
+    n = write(out, args.out)
+    print(f"bound {n} observations to {'+'.join(args.require_hop)}; wrote {args.out}")
     return 0
 
 
@@ -501,6 +521,25 @@ def register(sub, common) -> None:
                    help="stamp every attempt of ARM with an opaque version string (repeatable), for a call log that "
                         "does not carry one; tierbook compares versions and never parses them")
     i.set_defaults(fn=cmd_ingest)
+
+    b = sub.add_parser("bind", parents=[common],
+                       help="fill harness, version and artifact from other systems' per-request records, by request id")
+    b.add_argument("--observations", required=True, nargs="+")
+    b.add_argument("--calls", required=True,
+                   help="JSONL of {item, arm, run?, request_id, record?}, one per attempt; record is the record id the "
+                        "caller received (x-perigraph-record), and pins the attempt on a hop that states an identity")
+    b.add_argument("--require-record", action="store_true",
+                   help="refuse a call that names no record: without it, a retry or fallback that left one record "
+                        "behind binds that record")
+    b.add_argument("--hops", required=True, action="append",
+                   help="JSONL of hop rows written by a system's adapter (repeatable)")
+    b.add_argument("--require-hop", required=True, action="append", metavar="HOP",
+                   help="a hop every request must have exactly one record from (repeatable); their body digests must agree")
+    b.add_argument("--require-identity", default="harness,model",
+                   help="identity kinds some required hop must state for every row, comma-separated, from harness, model "
+                        "and artifact; empty to bind digests only (default harness,model)")
+    b.add_argument("--out", required=True)
+    b.set_defaults(fn=cmd_bind)
 
     c = sub.add_parser("check-observations", parents=[common],
                        help="parse observation files as derive does and print each arm's versions and outcomes, writing nothing")
