@@ -37,20 +37,32 @@ before the worker starts.
 ## The loop
 
 ```bash
-kubectl create configmap wsp-code --from-file=examples/weight_edit_loop/sets.py --from-file=examples/weight_edit_loop/worker.py --from-file=examples/weight_edit_loop/gen.py --from-file=examples/weight_edit_loop/measure.py --from-file=examples/weight_edit_loop/deploy/setup.sh
+kubectl create configmap wsp-code --from-file=examples/weight_edit_loop/sets.py --from-file=examples/weight_edit_loop/worker.py --from-file=examples/weight_edit_loop/gen.py --from-file=examples/weight_edit_loop/measure.py --from-file=examples/weight_edit_loop/deploy/setup.sh --from-file=examples/weight_edit_loop/deploy/data.sha256
 kubectl apply -f examples/weight_edit_loop/deploy/wsp.yaml
 kubectl port-forward pod/wsp-worker-astra 18000:8000 &
-python -I examples/weight_edit_loop/editor.py --worker http://127.0.0.1:18000 --model-id global.openai.gpt-6.2-astra --arm q35-0.8b-wsp-astra --prices prices.json --cap-usd 40 --out runs/astra
-kubectl exec wsp-worker-astra -- bash /code/setup.sh serve-edited &
+python -I examples/weight_edit_loop/editor.py --worker http://127.0.0.1:18000 --model-id global.openai.gpt-6.2-astra --arm q35-0.8b-wsp-astra --prices prices.json --cap-usd 40 --cache-point --out runs/astra
 ```
 
-`prices.json` names each editor's price per million tokens and where it came from:
+The worker listens on its own loopback address only, so the port-forward is the one way in. `prices.json` names each
+editor's price per million tokens and where it came from:
 
 ```json
-{"global.openai.gpt-6.2-astra": {"inputTokens": 0.0, "outputTokens": 0.0, "source": "where the price was read"}}
+{"global.openai.gpt-6.2-astra": {"inputTokens": 8.0, "outputTokens": 40.0, "cacheReadInputTokens": 0.4, "cacheWriteInputTokens": 10.0, "source": "where the price was read"}}
 ```
 
-With both edited servers up, measure every arm inside the cluster, grade, ingest, stamp and derive:
+The finished weights go to a clean serving pod, never served from the worker the editor ran code in. Copy them out,
+copy them in, and let the server start only once every file matches the digests in the run's provenance:
+
+```bash
+kubectl cp wsp-worker-astra:/work/run/final runs/astra/final
+kubectl cp runs/astra/final wsp-edited-astra:/work/model
+python -c "import json,sys; print(''.join(f'{d}  /work/model/{n}\n' for n,d in json.load(open(sys.argv[1]))['trainer']['files'].items()), end='')" runs/astra/provenance.json > runs/astra/files.sha256
+kubectl cp runs/astra/files.sha256 wsp-edited-astra:/tmp/files.sha256
+kubectl exec wsp-edited-astra -- sh -c 'sha256sum -c /tmp/files.sha256 && touch /work/model/READY'
+```
+
+With both edited servers up, measure every arm inside the cluster, grade, ingest, stamp and derive. `sets/cert.jsonl`
+is built from the same pinned files (`deploy/data.sha256`) with `sets.py prepare`:
 
 ```bash
 kubectl cp sets/cert.jsonl wsp-q35-base:/tmp/cert.jsonl
@@ -67,12 +79,15 @@ cd run && tierbook derive --observations ../obs-stamped.jsonl --candidates candi
 
 `stamps.json` maps each arm to its harness (the `harness` string in `arms.json`) and, for an edited arm, to the
 `arm_artifact` in its `runs/<editor>/provenance.json`. The two thinking-mode arms of the unedited model share one
-server and differ only in harness; they are two arms because a rate over two harnesses certifies neither.
+server and differ only in harness; they are two arms because a rate over two harnesses certifies neither. An arm in
+`arms.json` with no measured rate is refused by `assemble.py` unless it is named with `--exclude`.
 
 ## What the worker enforces, and what it does not
 
 It counts forward requests and analysis calls and refuses past either budget; it refuses development requests for
-ids outside the pool; at `finish` it refuses a change to a frozen tensor, a changed shape or dtype, or a non-finite
-value, and names the saved bytes by their SHA-256. It does not cut the worker off from the network, which it needs to
+ids outside the pool or for more than 512 items, and fixes the generation limit for the run; at `finish` it refuses a
+change to a frozen tensor, a changed shape or dtype, a non-finite value, or any file of the base directory that
+differs from what it held before the editor ran, names every saved file by its SHA-256, and refuses every request
+after it. An answer cut off at the token limit is wrong in the worker's `evaluate` and in the final grade alike. It does not cut the worker off from the network, which it needs to
 fetch its inputs; every request and result is appended to `calls.jsonl` on the worker so the run can be checked
 afterwards.

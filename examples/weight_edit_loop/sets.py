@@ -29,12 +29,13 @@ from pathlib import Path
 GRADER = "weight-edit-loop/sets.py:grade v1"
 
 #: Where the public sets come from. Parquet files, read with pyarrow.
+#: Where the public sets come from, at pinned revisions; deploy/data.sha256 holds each file's digest.
 SOURCES = {
-    "gsm8k-train": "https://huggingface.co/datasets/openai/gsm8k/resolve/main/main/train-00000-of-00001.parquet",
-    "gsm8k-test": "https://huggingface.co/datasets/openai/gsm8k/resolve/main/main/test-00000-of-00001.parquet",
-    "math500": "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/main/test.jsonl",
-    "math-train": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/resolve/main/{subject}/train-00000-of-00001.parquet",
-    "mmlu-pro": "https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro/resolve/main/data/test-00000-of-00001.parquet",
+    "gsm8k-train": "https://huggingface.co/datasets/openai/gsm8k/resolve/740312add88f781978c0658806c59bc2815b9866/main/train-00000-of-00001.parquet",
+    "gsm8k-test": "https://huggingface.co/datasets/openai/gsm8k/resolve/740312add88f781978c0658806c59bc2815b9866/main/test-00000-of-00001.parquet",
+    "math500": "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/test.jsonl",
+    "math-train": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/resolve/21a5633873b6a120296cce3e2df9d5550074f4a3/{subject}/train-00000-of-00001.parquet",
+    "mmlu-pro": "https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro/resolve/b189ec765aa7ed75c8acfea42df31fdae71f97be/data/test-00000-of-00001.parquet",
 }
 MATH_SUBJECTS = ("algebra", "counting_and_probability", "geometry", "intermediate_algebra", "number_theory",
                  "prealgebra", "precalculus")
@@ -80,17 +81,21 @@ def last_boxed(text: str) -> str | None:
 
 
 _NUM = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+_PURE_NUM = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 def normalise(ans: str) -> str:
-    s = ans.strip().strip("$").strip()
-    s = re.sub(r"\\text\{([^}]*)\}", r"\1", s)
-    s = re.sub(r"\\(?:mathrm|textbf|mathbf)\{([^}]*)\}", r"\1", s)
+    s = ans.strip()
+    s = s.replace("\\$", "").replace("$", "").replace("{,}", ",")
+    s = re.sub(r"\\(?:text|mathrm|textbf|mathbf|textnormal)\{([^}]*)\}", r"\1", s)
     s = s.replace("\\left", "").replace("\\right", "").replace("\\!", "").replace("\\,", "").replace("\\ ", "")
     s = s.replace("dfrac", "frac").replace("tfrac", "frac").replace("^\\circ", "").replace("^{\\circ}", "")
     s = s.replace("\\%", "").replace("%", "").replace(" ", "")
     s = re.sub(r"^(?:x|y|n|k|a|b|m)=", "", s)
     s = s.rstrip(".")
+    m = re.fullmatch(r"\(([A-J])\)", s)
+    if m:
+        s = m.group(1)
     if re.fullmatch(r"-?[\d,]+(?:\.\d+)?", s):
         s = s.replace(",", "")
         if "." in s:
@@ -98,11 +103,23 @@ def normalise(ans: str) -> str:
     return s
 
 
+def _number(s: str) -> float | None:
+    """The leading number of a normalised answer, units after it ignored ('18dollars' -> 18)."""
+    m = re.match(r"-?\d+(?:\.\d+)?", s.replace(",", ""))
+    return float(m.group(0)) if m else None
+
+
+_MC_STRICT = re.compile(r"answer is:?\s*\(?([A-J])\)?(?![A-Za-z])")
+
+
 def extract(text: str, kind: str) -> str | None:
     boxed = last_boxed(text)
     if kind == "mc":
-        cand = boxed if boxed is not None else text
-        m = re.findall(r"\b([A-J])\b", cand.upper())
+        # the letter comes from the box, or a strict "answer is (X)"; prose words are never read as choices
+        if boxed is not None:
+            m = re.fullmatch(r"\s*(?:\\text\{)?\(?([A-J])\)?\}?\s*", boxed)
+            return m.group(1) if m else None
+        m = _MC_STRICT.findall(text)
         return m[-1] if m else None
     if boxed is not None:
         return normalise(boxed)
@@ -114,8 +131,16 @@ def is_correct(text: str, item: dict) -> bool:
     got = extract(text, item["kind"])
     if got is None:
         return False
-    gold = item["answer"] if item["kind"] == "mc" else normalise(item["answer"])
-    return got == gold
+    if item["kind"] == "mc":
+        return got == item["answer"]
+    gold = normalise(item["answer"])
+    if got == gold:
+        return True
+    if _PURE_NUM.fullmatch(gold):
+        # a numeric gold answer is compared as a number, so units or a currency sign in the box do not matter
+        n = _number(got)
+        return n is not None and abs(n - float(gold)) < 1e-9
+    return False
 
 
 def answer_text(response: dict) -> tuple[str, str]:
@@ -134,7 +159,8 @@ def grade(calls, items: dict) -> list[dict]:
             continue
         text, finish = answer_text(c["response"])
         it = items[c["item"]]
-        ok = is_correct(text, it)
+        # an answer cut off at the token limit is rejected whatever it ends with, as the worker's evaluate does
+        ok = finish != "length" and is_correct(text, it)
         reason = "" if ok else ("cut off at the token limit" if finish == "length" else "wrong or no final answer")
         out.append({"item": c["item"], "arm": c["arm"], "run": c.get("run", ""),
                     "outcome": "accepted" if ok else "rejected", "reason": reason, "grader": GRADER})

@@ -18,6 +18,8 @@ HARNESSES = {
 
 
 def split_answer(text: str, thinking: bool) -> str:
+    for tok in ("<|im_end|>", "<|endoftext|>"):
+        text = text.replace(tok, "")
     if "</think>" in text:
         return text.rsplit("</think>", 1)[1].strip()
     return "" if thinking else text.strip()
@@ -37,9 +39,11 @@ def main(argv=None) -> int:
     h = HARNESSES[a.harness]
     items = [json.loads(line) for line in open(a.items) if line.strip()]
     llm = LLM(model=a.model, dtype="bfloat16", gpu_memory_utilization=a.gpu_memory_utilization,
-              max_model_len=a.max_tokens + 2048, enforce_eager=True, seed=a.seed, limit_mm_per_prompt={"image": 0, "video": 0})
+              max_model_len=a.max_tokens + 2048, enforce_eager=True, seed=a.seed, limit_mm_per_prompt={"image": 0, "video": 0},
+              generation_config="vllm")  # the servers run with --generation-config vllm too: one set of settings
+    # special tokens kept, so a </think> marked special is still in the text split_answer reads
     sp = SamplingParams(temperature=h["temperature"], top_p=h["top_p"], top_k=h["top_k"], max_tokens=a.max_tokens,
-                        seed=a.seed)
+                        seed=a.seed, skip_special_tokens=False)
     msgs = [[{"role": "user", "content": it["prompt"]}] for it in items]
     outs = llm.chat(msgs, sp, chat_template_kwargs={"enable_thinking": h["enable_thinking"]}, use_tqdm=False)
     with open(a.out, "w") as f:

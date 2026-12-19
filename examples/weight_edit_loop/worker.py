@@ -56,7 +56,8 @@ class Budget(Exception):
 
 class Worker:
     def __init__(self, base: Path, dev: list[dict], work: Path, *, forward_budget: int, python_budget: int,
-                 frozen: tuple[str, ...], device: str = "cuda", gen_cmd: list[str] | None = None):
+                 frozen: tuple[str, ...], device: str = "cuda", gen_cmd: list[str] | None = None,
+                 max_tokens: int = 4096, max_items: int = 512):
         import torch
         from safetensors.torch import load_file
         self.torch = torch
@@ -64,6 +65,8 @@ class Worker:
         self.dev_by_id = {d["item"]: d for d in dev}
         self.forward_budget, self.python_budget = forward_budget, python_budget
         self.forward_used = self.python_used = 0
+        self.max_tokens, self.max_items = max_tokens, max_items
+        self.finished = False
         self.frozen = tuple(re.compile(f) for f in frozen)
         self.device = device
         self.gen_cmd = gen_cmd or [sys.executable, str(HERE / "gen.py")]
@@ -76,6 +79,9 @@ class Worker:
         for f in self.files:
             for k, v in load_file(str(f), device=device).items():
                 self.W[k], self.owner[k] = v, f.name
+        # what the base directory holds besides the weights, digested before the editor runs anything: finish
+        # refuses a result whose config, tokenizer or chat template differs from these
+        self.base_files = {f.name: sha256_file(f) for f in sorted(base.iterdir()) if f.is_file()}
         self.base_digest = {k: self._tensor_digest(v) for k, v in self.W.items()}
         self.base_meta = {k: (tuple(v.shape), str(v.dtype)) for k, v in self.W.items()}
         self.ns = self._fresh_ns()
@@ -83,7 +89,8 @@ class Worker:
         self.log = open(work / "calls.jsonl", "a")
 
     def _tensor_digest(self, t) -> str:
-        return hashlib.sha256(t.detach().contiguous().view(self.torch.uint8).cpu().numpy().tobytes()).hexdigest()
+        return hashlib.sha256(t.detach().reshape(-1).contiguous().view(self.torch.uint8).cpu().numpy().tobytes()
+                              ).hexdigest()
 
     def _fresh_ns(self) -> dict:
         import numpy as np
@@ -102,7 +109,12 @@ class Worker:
                 "tensors": len(self.W), "parameters": int(sum(v.numel() for v in self.W.values())),
                 "dev_items": len(self.dev), "frozen": [f.pattern for f in self.frozen]}
 
+    def _open(self) -> None:
+        if self.finished:
+            raise Budget("the run is finished; its weights are saved and may not change")
+
     def python(self, req: dict) -> dict:
+        self._open()
         if self.python_used >= self.python_budget:
             raise Budget(f"analysis budget spent ({self.python_budget})")
         self.python_used += 1
@@ -145,11 +157,14 @@ class Worker:
         self.forward_used += 1
 
     def evaluate(self, req: dict) -> dict:
+        self._open()
         n = int(req.get("n", 64))
-        if not 1 <= n <= 512:
-            raise ValueError("n must be between 1 and 512")
+        if not 1 <= n <= self.max_items:
+            raise ValueError(f"n must be between 1 and {self.max_items}")
         rng = random.Random(int(req.get("seed", self.forward_used + 1)))
         ids = req.get("items") or [d["item"] for d in rng.sample(self.dev, min(n, len(self.dev)))]
+        if len(ids) > self.max_items:
+            raise ValueError(f"at most {self.max_items} items per request")
         unknown = [i for i in ids if i not in self.dev_by_id]
         if unknown:
             raise ValueError(f"{len(unknown)} item ids are not development items")
@@ -161,14 +176,16 @@ class Worker:
         sets.write_jsonl(items_path, [self.dev_by_id[i] for i in ids])
         out_path = self.work / f"eval-{self.forward_used:03d}.jsonl"
         cmd = self.gen_cmd + ["--model", str(ck), "--items", str(items_path), "--out", str(out_path),
-                              "--harness", harness, "--max-tokens", str(int(req.get("max_tokens", 4096)))]
+                              "--harness", harness, "--max-tokens", str(self.max_tokens)]
+        self.torch.cuda.empty_cache() if self.torch.cuda.is_available() else None
         t0 = time.time()
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0:
             return {"ok": False, "error": p.stderr[-4000:], "forward_used": self.forward_used}
         rows = [json.loads(line) for line in out_path.read_text().splitlines() if line.strip()]
         for r in rows:
-            r["correct"] = sets.is_correct(r["answer"], self.dev_by_id[r["item"]])
+            # cut off at the token limit counts as wrong, as the final grader counts it
+            r["correct"] = r["finish_reason"] != "length" and sets.is_correct(r["answer"], self.dev_by_id[r["item"]])
         self.ns["last_eval"] = rows
         acc = sum(r["correct"] for r in rows) / len(rows)
         cut = sum(r["finish_reason"] == "length" for r in rows) / len(rows)
@@ -182,12 +199,22 @@ class Worker:
     def inspect(self, req: dict) -> dict:
         """Teacher-forced pass on the current weights: per-sequence mean log-probability of ``targets`` given
         ``texts``, and, for named modules, the outputs kept in ``last_inspect`` for analysis."""
-        self._spend_forward()
+        self._open()
+        if self.forward_used >= self.forward_budget:
+            raise Budget(f"forward budget spent ({self.forward_budget})")
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        import transformers
+        from transformers import AutoTokenizer
         ck = self._save(self.work / "ckpt-inspect")
         tok = AutoTokenizer.from_pretrained(str(ck))
-        model = AutoModelForCausalLM.from_pretrained(str(ck), torch_dtype=torch.bfloat16).to(self.device).eval()
+        arch = json.loads((ck / "config.json").read_text())["architectures"][0]
+        model, info = getattr(transformers, arch).from_pretrained(str(ck), torch_dtype=torch.bfloat16,
+                                                                  output_loading_info=True)
+        if info.get("missing_keys"):
+            raise RuntimeError(f"{len(info['missing_keys'])} weights did not load, e.g. {info['missing_keys'][:3]}; "
+                               "refusing to answer from a partly random model")
+        model = model.to(self.device).eval()
+        self._spend_forward()  # counted once the pass can run
         texts, targets = req["texts"][:64], req.get("targets")
         captured: dict[str, list] = {}
         hooks = []
@@ -217,6 +244,7 @@ class Worker:
                 "note": "activations are in last_inspect['activations'] inside the python namespace"}
 
     def reset(self, _req=None) -> dict:
+        self._open()
         from safetensors.torch import load_file
         for f in self.files:
             for k, v in load_file(str(f), device=self.device).items():
@@ -233,7 +261,9 @@ class Worker:
                         from safetensors import safe_open
                         with safe_open(str(f), "pt", device=self.device) as sf:
                             b = sf.get_tensor(k)
-                out[k] = int((v != b).sum()) if b is not None else -1
+                # bitwise, so -0.0 against 0.0 counts as the change it is
+                out[k] = (int((v.reshape(-1).view(self.torch.int16) != b.reshape(-1).view(self.torch.int16)).sum())
+                          if b is not None and v.element_size() == 2 else int((v != b).sum()) if b is not None else -1)
         return out
 
     def finish(self, _req=None) -> dict:
@@ -251,14 +281,31 @@ class Worker:
                 problems.append(f"{k}: changed, but it is frozen for this run")
         if problems:
             return {"ok": False, "problems": problems[:50]}
+        if self.finished:
+            return json.loads((self.work / "final.json").read_text())
+        for name, digest in self.base_files.items():
+            p = self.base / name
+            if not p.exists() or sha256_file(p) != digest:
+                problems.append(f"{name}: differs from the base as it was before the run")
+        extra = {f.name for f in self.base.iterdir() if f.is_file()} - set(self.base_files)
+        if extra:
+            problems.append(f"files added to the base directory: {sorted(extra)}")
+        if problems:
+            return {"ok": False, "problems": problems[:50]}
         final = self._save(self.work / "final")
-        files = {f.name: sha256_file(final / f.name) for f in self.files}
+        # every file the server will read is named, not only the weights
+        files = {f.name: sha256_file(f) for f in sorted(final.iterdir()) if f.is_file()}
         artifact = "sha256:" + hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
         res = {"ok": True, "path": str(final), "files": files, "arm_artifact": artifact,
                "changed_tensors": len(diff), "changed_values": int(sum(diff.values())),
                "total_values": int(sum(v.numel() for v in self.W.values())), "changed": diff,
                "forward_used": self.forward_used, "python_used": self.python_used}
         (self.work / "final.json").write_text(json.dumps(res, indent=1))
+        self.finished = True
+        if self.torch.cuda.is_available():
+            for k in list(self.W):
+                self.W[k] = self.W[k].cpu()
+            self.torch.cuda.empty_cache()
         return res
 
 
@@ -292,7 +339,8 @@ def serve(worker: Worker, port: int) -> None:
             pass
 
     # one request at a time: the editor's code and the weights are shared state
-    srv = HTTPServer(("0.0.0.0", port), H)
+    # loopback only: reached with kubectl port-forward, so no other pod in the cluster can run code here
+    srv = HTTPServer(("127.0.0.1", port), H)
     print(f"worker on :{port}, {worker.status()}", flush=True)
     srv.serve_forever()
 
@@ -305,12 +353,13 @@ def main(argv=None) -> int:
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--forward-budget", type=int, required=True)
     p.add_argument("--python-budget", type=int, required=True)
+    p.add_argument("--max-tokens", type=int, default=4096, help="the harness's generation limit, fixed for the run")
     p.add_argument("--frozen", action="append", default=[],
                    help="regex of tensor names the run may not change (repeatable)")
     a = p.parse_args(argv)
     dev = [json.loads(line) for line in open(a.dev) if line.strip()]
     w = Worker(Path(a.base), dev, Path(a.work), forward_budget=a.forward_budget, python_budget=a.python_budget,
-               frozen=tuple(a.frozen))
+               frozen=tuple(a.frozen), max_tokens=a.max_tokens)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     serve(w, a.port)
     return 0

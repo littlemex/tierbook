@@ -43,8 +43,13 @@ def assemble(a) -> tuple[dict, dict]:
     man = Path(a.dev_manifest)
     per_gpu = a.node_usd_per_hour / a.node_gpus
     cands, prices = {}, {}
+    excluded = set(a.exclude or [])
+    unmeasured = sorted(set(arms) - set(rates) - excluded)
+    if unmeasured:
+        raise SystemExit(f"no measured rate for {unmeasured}; measure them or name them with --exclude, so a "
+                         "missing arm is a declared absence and not a silent one")
     for arm in arms:
-        if arm not in rates:
+        if arm in excluded:
             continue
         if arm not in gpus:
             raise SystemExit(f"no GPU share declared for {arm}")
@@ -99,6 +104,8 @@ def main(argv=None) -> int:
     p.add_argument("--dev-manifest", required=True)
     p.add_argument("--horizon", type=int, required=True)
     p.add_argument("--floor", action="append", required=True, metavar="TASK=FLOOR")
+    p.add_argument("--exclude", action="append", default=[], metavar="ARM",
+                   help="an arm of arms.json deliberately left out of this run (repeatable)")
     p.add_argument("--out-dir", required=True)
     a = p.parse_args(argv)
     c, _ = assemble(a)

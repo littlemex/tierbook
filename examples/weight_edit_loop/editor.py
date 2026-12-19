@@ -119,6 +119,7 @@ def run(a, client, worker=call_worker) -> dict:
     extra = json.loads(a.extra) if a.extra else None
     transcript = open(out / "transcript.jsonl", "a")
     stop, finish_result, turns = None, None, 0
+    next_turn_worst = a.max_output_tokens * float(bill.price["outputTokens"]) / 1e6
     while stop is None:
         if turns >= a.max_turns:
             stop = "max turns"
@@ -139,9 +140,21 @@ def run(a, client, worker=call_worker) -> dict:
                    inferenceConfig={"maxTokens": a.max_output_tokens})
         if extra:
             req["additionalModelRequestFields"] = extra
+        if bill.usd + next_turn_worst >= a.cap_usd:
+            stop = f"spending cap {a.cap_usd} USD: the next turn could pass it"
+            break
         t0 = time.time()
-        resp = client.converse(**req)
-        bill.add(resp.get("usage") or {})
+        try:
+            resp = client.converse(**req)
+        except Exception as e:  # noqa: BLE001 -- throttling past retries, a context limit: end the run, keep the record
+            stop = f"error: {type(e).__name__}: {str(e)[:300]}"
+            break
+        usage = resp.get("usage") or {}
+        bill.add(usage)
+        # the next request carries at least this one's input plus what came back; price it before sending
+        ctx = sum(int(usage.get(k) or 0) for k in Bill.KINDS)
+        next_turn_worst = (ctx * float(bill.price["inputTokens"]) +
+                           a.max_output_tokens * float(bill.price["outputTokens"])) / 1e6
         msg = resp["output"]["message"]
         transcript.write(json.dumps({"turn": turns, "seconds": round(time.time() - t0, 1),
                                      "stopReason": resp.get("stopReason"), "usage": resp.get("usage"),
@@ -161,13 +174,18 @@ def run(a, client, worker=call_worker) -> dict:
         results = []
         for u in uses:
             name, args = u["name"], u.get("input") or {}
+            if finish_result is not None:
+                # nothing runs after a successful finish: the saved weights are the result
+                results.append({"toolResult": {"toolUseId": u["toolUseId"], "status": "error",
+                                               "content": [{"text": "not run: the run already finished"}]}})
+                continue
             try:
                 res = worker(a.worker, name, args)
             except Exception as e:  # noqa: BLE001
                 res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
             if name == "finish" and res.get("ok"):
                 finish_result, stop = res, "finished"
-            text = json.dumps({k: v for k, v in res.items() if k != "changed"}, default=str)[:14000]
+            text = json.dumps({k: v for k, v in res.items() if k != "changed"}, default=str)[:8000]
             results.append({"toolResult": {"toolUseId": u["toolUseId"], "content": [{"text": text}],
                                            "status": "success" if res.get("ok", True) else "error"}})
         if finish_result is None and any(n in ("evaluate", "inspect") for n in (u["name"] for u in uses)):
@@ -189,6 +207,7 @@ def run(a, client, worker=call_worker) -> dict:
                             "base": a.base_name, "harness": a.harness, "max_tokens": a.max_tokens,
                             "forward_used": finish_result.get("forward_used"),
                             "python_used": finish_result.get("python_used"),
+                            "files": finish_result.get("files"),
                             "changed_values": finish_result.get("changed_values"),
                             "total_values": finish_result.get("total_values"),
                             "stop": stop, "editor_usd": round(bill.usd, 6),

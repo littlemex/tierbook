@@ -33,7 +33,11 @@ from tierbook import certify, observation  # noqa: E402
     ("\\boxed{x = 5}", "5", True),
     ("first \\boxed{3} then \\boxed{4}", "4", True),
     ("the total is 42 dollars", "42", True),
-    ("\\boxed{\\text{(B)}}", "B", False),
+    ("\\boxed{\\text{(B)}}", "B", True),
+    ("\\boxed{\\$18}", "18", True),
+    ("\\boxed{18 \\text{ dollars}}", "18", True),
+    ("\\boxed{10{,}000}", "10000", True),
+    ("\\boxed{180}", "18", False),
     ("", "1", False),
 ])
 def test_math_answers_are_read_from_the_last_box_else_the_last_number(text, gold, ok):
@@ -289,7 +293,8 @@ def test_assemble_prices_each_arm_from_its_share_and_rate_and_adds_the_lesson_to
     (tmp_path / "arms.json").write_text(json.dumps(arms))
     a = SimpleNamespace(rates=str(tmp_path / "rates.json"), arms=str(tmp_path / "arms.json"), node_usd_per_hour=16.0,
                         node_price_source="test", node_gpus=8, gpus=["b=1", "e=1"], edited=[f"e={run}:2.0"],
-                        dev_manifest=str(man), horizon=1000, floor=["gsm8k=0.6"], out_dir=str(tmp_path / "out"))
+                        dev_manifest=str(man), horizon=1000, floor=["gsm8k=0.6"], out_dir=str(tmp_path / "out"),
+                        exclude=[])
     c, d = assemble.assemble(a)
     assert c["candidates"]["b"]["hourly_usd"] == 2.0 and "consulted" not in c["candidates"]["b"]
     e = d["usd_per_attempt"]["e"]
@@ -298,3 +303,36 @@ def test_assemble_prices_each_arm_from_its_share_and_rate_and_adds_the_lesson_to
     from tierbook import config as cfgmod
     cfgmod.load_config(tmp_path / "out" / "candidates.json")
     certify.load_declarations(json.loads((tmp_path / "out" / "declarations.json").read_text()))
+
+
+def test_nothing_changes_after_finish_and_a_rewritten_config_is_refused(tiny_worker):
+    from worker import Budget
+    (tiny_worker.base / "config.json").write_text('{"tampered": true}')
+    r = tiny_worker.finish()
+    assert not r["ok"] and any("config.json" in p for p in r["problems"])
+    (tiny_worker.base / "config.json").write_text("{}")
+    r = tiny_worker.finish()
+    assert r["ok"] and set(r["files"]) == {"config.json", "model.safetensors"}
+    with pytest.raises(Budget):
+        tiny_worker.python({"code": "pass"})
+    with pytest.raises(Budget):
+        tiny_worker.reset()
+
+
+def test_one_request_may_not_carry_more_items_than_the_cap(tiny_worker):
+    tiny_worker.max_items = 1
+    with pytest.raises(ValueError):
+        tiny_worker.evaluate({"items": [tiny_worker.dev[0]["item"]] * 2})
+    assert tiny_worker.forward_used == 0
+
+
+def test_a_cut_off_answer_is_rejected_even_when_its_last_number_is_right():
+    items = {"i": {"kind": "math", "answer": "18"}}
+    calls = [{"item": "i", "arm": "a", "run": "1",
+              "response": {"choices": [{"message": {"content": "so 7 plus 11 is 18"}, "finish_reason": "length"}]}}]
+    assert sets.grade(calls, items)[0]["outcome"] == "rejected"
+
+
+def test_a_multiple_choice_answer_is_never_read_from_prose_words():
+    assert sets.extract("The answer is (C), as I argued.", "mc") == "C"
+    assert sets.extract("I think a lot about it", "mc") is None
