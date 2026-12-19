@@ -19,7 +19,7 @@ harnesses and beside a large model?**
 |---|---|---|
 | `q35-0.8b-think` | `Qwen/Qwen3.5-0.8B` at revision `2fc06364715b967f1860aea9cf38778875588b17` | thinking on: `enable_thinking=true`, temperature 0.6, top_p 0.95, top_k 20, at most 4,096 new tokens |
 | `q35-0.8b-nothink` | the same weights | thinking off: `enable_thinking=false`, temperature 0.7, top_p 0.8, top_k 20, at most 4,096 new tokens |
-| `q35-0.8b-wsp-astra` | the base edited by `global.openai.gpt-6.2-astra` | thinking on, as above |
+| `q35-0.8b-wsp-astra` | the base edited by `global.openai.gpt-6.2-astra` (Bedrock's default reasoning setting: the Converse request refuses `reasoning_effort`) | thinking on, as above |
 | `q35-0.8b-wsp-opus` | the base edited by `global.anthropic.claude-opus-5-5` (effort high) | thinking on, as above |
 | `qwen4-35b-a3b-low` | `Qwen/Qwen4-35B-A3B-FP8` at revision `96ea0a8503cae69ab63ba4710bce595e50d2998e`, tensor parallel 2 | `reasoning_effort=low`, temperature 1.0, top_p 0.95, top_k 20, at most 8,192 new tokens |
 | `qwen4-35b-a3b-off` | the same | `reasoning_effort=off`, temperature 0.7, top_p 0.8, top_k 20, presence_penalty 1.5, at most 8,192 new tokens |
@@ -37,7 +37,7 @@ Two trajectories, one per editor, run once each with the worker in `examples/wei
   any whose text is also a certification item: none were);
 * 50 forward requests (generations of at most 512 development problems, or teacher-forced passes), 150 analysis calls;
 * token embeddings, the output head, the vision tower and the multi-token-prediction head are frozen;
-* the editor's spend is capped at **40 USD per trajectory**, priced from the Bedrock list price read on the day;
+* the editor's spend is capped at **40 USD per trajectory**, priced from the Bedrock list price read on the day (AWS price list, us-east-1, global standard, published 2026-12-19: GPT-6.2 Astra 8 / 40 / 0.4 / 10 USD per million input / output / cache-read / cache-write tokens; Claude Opus 5.5 4 / 20 / 0.2 / 5);
 * the weights the editor finishes with (or, if it does not finish, the weights at the cap, validated the same way) are
   the arm. If it resets and finishes with the original weights, the arm is measured anyway.
 
@@ -57,7 +57,7 @@ edited arm if any held-out item appears in it, by id or by content.
 
 ## Prices
 
-* GPU arms: the g7.48xlarge on-demand hourly price in eu-south-2 from the AWS price list on the day, times the arm's
+* GPU arms: the g7.48xlarge on-demand hourly price in eu-south-2 from the AWS price list on the day (29.93894 USD, published 2026-12-19), times the arm's
   share of the node (1/8 per GPU), over the arm's measured attempts per hour at concurrency 64 with the server to
   itself (a lower bound on capacity, so the price is an upper bound).
 * Edited arms add a one-off cost: the editor's Bedrock bill plus the editing worker's GPU hours at 1/8 of the node

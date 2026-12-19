@@ -120,16 +120,21 @@ def run(a, client, worker=call_worker) -> dict:
     transcript = open(out / "transcript.jsonl", "a")
     stop, finish_result, turns = None, None, 0
     while stop is None:
-        turns += 1
-        if turns > a.max_turns:
+        if turns >= a.max_turns:
             stop = "max turns"
             break
+        turns += 1
         if a.cache_point:
             # one moving cache point on the newest message; providers cap how many a request may carry
             for m in messages[:-1]:
                 m["content"] = [b for b in m["content"] if "cachePoint" not in b]
-            if not any("cachePoint" in b for b in messages[-1]["content"]):
-                messages[-1]["content"].append({"cachePoint": {"type": "default"}})
+            last = messages[-1]["content"]
+            if not any("cachePoint" in b for b in last):
+                if last and "toolResult" in last[-1]:
+                    # some providers refuse a cache point straight after a tool result; a text block between is
+                    # accepted by both families this example runs
+                    last.append({"text": "(end of tool results)"})
+                last.append({"cachePoint": {"type": "default"}})
         req = dict(modelId=a.model_id, system=[{"text": system}], messages=messages, toolConfig=tool_config,
                    inferenceConfig={"maxTokens": a.max_output_tokens})
         if extra:

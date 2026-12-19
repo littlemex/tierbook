@@ -148,6 +148,10 @@ def test_reasoning_blocks_go_back_unchanged_and_only_one_cache_point_is_carried(
     last = model.requests[-1]["messages"]
     assert sum("cachePoint" in b for m in last for b in m["content"]) == 1
     assert last[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] == "sig"
+    for m in last:
+        for k, b in enumerate(m["content"]):
+            if "cachePoint" in b:
+                assert "toolResult" not in m["content"][k - 1]
 
 
 def test_the_spending_cap_stops_the_run_and_the_weights_are_still_validated(tmp_path):
