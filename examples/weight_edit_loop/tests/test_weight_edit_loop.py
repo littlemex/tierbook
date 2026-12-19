@@ -415,3 +415,14 @@ def test_the_editor_starts_no_turn_after_its_stop_time_and_still_finishes(tmp_pa
     assert ("finish", {"note": "closed by the loop: " + s["stop"]}) in w.calls
     with pytest.raises(SystemExit):
         editor.run(_args(tmp_path, stop_at="2000-01-01T00:00:00", out=str(tmp_path / "b")), model, w)
+
+
+def test_a_refused_connection_to_the_worker_is_retried_and_nothing_else_is():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    with pytest.raises(Exception) as e:
+        editor.call_worker(f"http://127.0.0.1:{port}", "status", {}, refused_retries=2, wait=0.01)
+    assert isinstance(getattr(e.value, "reason", None), ConnectionRefusedError)

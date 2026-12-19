@@ -46,8 +46,12 @@ serve-base)
     "${Q35_FLAGS[@]}"
   ;;
 serve-q4)
-  exec vllm serve "$Q4_REPO" --revision "$Q4_REV" --served-model-name q4 --tensor-parallel-size 2 \
-    --reasoning-parser qwen3 --max-model-len 16384 --generation-config vllm --gpu-memory-utilization 0.90 --port 8000
+  # Qwen4 needs the vLLM build its recipe names (the image in wsp.yaml) and the checkpoint's own code; the
+  # revision is pinned, so the code that runs is the code that was read.
+  exec vllm serve "$Q4_REPO" --revision "$Q4_REV" --code-revision "$Q4_REV" --trust-remote-code \
+    --served-model-name q4 --tensor-parallel-size 2 --reasoning-parser qwen4 --max-model-len 16384 \
+    --limit-mm-per-prompt '{"image":0,"video":0}' --disable-flashinfer-autotune \
+    --generation-config vllm --gpu-memory-utilization 0.90 --port 8000
   ;;
 serve-edited)
   mkdir -p /work/model

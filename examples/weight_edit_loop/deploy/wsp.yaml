@@ -55,7 +55,7 @@ spec:
   nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
-      image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+      image: vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
       command: ["bash", "/code/setup.sh", "serve-q4"]
       env: [{name: HF_HOME, value: /hf}]
       resources:

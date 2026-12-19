@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -71,11 +72,21 @@ TOOLS = [
 ]
 
 
-def call_worker(base: str, route: str, body: dict, timeout: float = 7200) -> dict:
-    req = urllib.request.Request(base.rstrip("/") + "/" + route, data=json.dumps(body).encode(),
-                                 headers={"content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+def call_worker(base: str, route: str, body: dict, timeout: float = 7200, refused_retries: int = 24,
+                wait: float = 5.0) -> dict:
+    """One call to the worker. A refused connection (the tunnel to the worker is being re-opened) is retried, since
+    the request never reached the worker; anything else is not, so a call that may have run is never run twice."""
+    for attempt in range(refused_retries + 1):
+        req = urllib.request.Request(base.rstrip("/") + "/" + route, data=json.dumps(body).encode(),
+                                     headers={"content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.URLError as e:
+            if not isinstance(e.reason, ConnectionRefusedError) or attempt == refused_retries:
+                raise
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 class Bill:
