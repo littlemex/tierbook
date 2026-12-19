@@ -38,10 +38,15 @@ before the worker starts.
 
 ```bash
 kubectl create configmap wsp-code --from-file=examples/weight_edit_loop/sets.py --from-file=examples/weight_edit_loop/worker.py --from-file=examples/weight_edit_loop/gen.py --from-file=examples/weight_edit_loop/measure.py --from-file=examples/weight_edit_loop/deploy/setup.sh --from-file=examples/weight_edit_loop/deploy/data.sha256
-kubectl apply -f examples/weight_edit_loop/deploy/wsp.yaml
+kubectl apply -l wsp/phase=edit -f examples/weight_edit_loop/deploy/wsp.yaml
 kubectl port-forward pod/wsp-worker-astra 18000:8000 &
 python -I examples/weight_edit_loop/editor.py --worker http://127.0.0.1:18000 --model-id global.openai.gpt-6.2-astra --arm q35-0.8b-wsp-astra --prices prices.json --cap-usd 40 --cache-point --out runs/astra
 ```
+
+The run holds at most five GPUs of one node and every pod stops itself after eight hours, so on a shared cluster
+agree that window with the other users before the first `apply`. While the editors work, the unedited and the large
+arms can be measured (`measure.py --only`) and their pods removed; the workers are removed once their weights are
+copied out, and only then is the `serve-edited` phase applied.
 
 The worker listens on its own loopback address only, so the port-forward is the one way in. `prices.json` names each
 editor's price per million tokens and where it came from:
@@ -55,6 +60,8 @@ copy them in, and let the server start only once every file matches the digests 
 
 ```bash
 kubectl cp wsp-worker-astra:/work/run/final runs/astra/final
+kubectl delete pod wsp-worker-astra wsp-worker-opus
+kubectl apply -l wsp/phase=serve-edited -f examples/weight_edit_loop/deploy/wsp.yaml
 kubectl cp runs/astra/final wsp-edited-astra:/work/model
 python -c "import json,sys; print(''.join(f'{d}  /work/model/{n}\n' for n,d in json.load(open(sys.argv[1]))['trainer']['files'].items()), end='')" runs/astra/provenance.json > runs/astra/files.sha256
 kubectl cp runs/astra/files.sha256 wsp-edited-astra:/tmp/files.sha256

@@ -1,7 +1,12 @@
-# The weight-edit loop on one multi-GPU node: two editing workers, two clean servers for their results, the unedited
-# 0.8B, and Qwen4-35B-A3B as the large arm (seven GPUs). Every pod asks for whole GPUs and tolerates any taint, so the
-# scheduler places them on the GPU node and nowhere else; add a nodeSelector for your own pool if the cluster has
-# more than one kind of GPU node.
+# The weight-edit loop on one GPU node of a shared cluster, in two phases so that no more than five GPUs are held at
+# once. Phase "edit": the unedited 0.8B (1 GPU), Qwen4-35B-A3B as the large arm (2 GPUs) and two editing workers
+# (1 GPU each). Phase "serve-edited": two clean servers for the edited weights (1 GPU each), started after the workers
+# are gone. Apply a phase with `-l wsp/phase=<phase>`.
+#
+# All pods ask for whole GPUs, tolerate only the GPU taint, and must sit on the same node as the other pods of this
+# example, so a shared cluster loses at most one node to this run. Every pod stops itself after eight hours
+# (activeDeadlineSeconds), whether or not the run is finished; agree the window with whoever else uses the GPUs before
+# applying.
 #
 # The code comes from a ConfigMap built from this directory (see README.md). Model revisions, dataset revisions and
 # the image are pinned: an arm is what answered, and "the tip of main" names nothing.
@@ -14,16 +19,21 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-q35-base
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q35-base}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q35-base, wsp/phase: edit}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-base"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -33,16 +43,21 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-q4
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q4}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q4, wsp/phase: edit}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-q4"]
-      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 160Gi}}
+      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 160Gi, ephemeral-storage: 90Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -52,11 +67,16 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-worker-astra
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-astra}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-astra, wsp/phase: edit}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
@@ -64,7 +84,7 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 30Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -75,11 +95,16 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-worker-opus
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-opus}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-opus, wsp/phase: edit}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
@@ -87,7 +112,7 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 30Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -98,16 +123,21 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-edited-astra
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: edited-astra}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: edited-astra, wsp/phase: serve-edited}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -118,16 +148,21 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: wsp-edited-opus
-  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: edited-opus}
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: edited-opus, wsp/phase: serve-edited}
 spec:
   automountServiceAccountToken: false
   restartPolicy: Never
-  tolerations: [{operator: Exists}]
+  activeDeadlineSeconds: 28800
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -136,20 +171,20 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: wsp-q35-base, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+metadata: {name: wsp-q35-base, labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/phase: edit}}
 spec: {selector: {wsp/arm: q35-base}, ports: [{port: 8000, targetPort: 8000}]}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: wsp-q4, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+metadata: {name: wsp-q4, labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/phase: edit}}
 spec: {selector: {wsp/arm: q4}, ports: [{port: 8000, targetPort: 8000}]}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: wsp-edited-astra, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+metadata: {name: wsp-edited-astra, labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/phase: serve-edited}}
 spec: {selector: {wsp/arm: edited-astra}, ports: [{port: 8000, targetPort: 8000}]}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: wsp-edited-opus, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+metadata: {name: wsp-edited-opus, labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/phase: serve-edited}}
 spec: {selector: {wsp/arm: edited-opus}, ports: [{port: 8000, targetPort: 8000}]}
