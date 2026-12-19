@@ -4,7 +4,8 @@
 # are gone. Apply a phase with `-l wsp/phase=<phase>`.
 #
 # All pods ask for whole GPUs, tolerate only the GPU taint, and must sit on the same node as the other pods of this
-# example, so a shared cluster loses at most one node to this run. Every pod stops itself after eight hours
+# example, so a shared cluster loses at most one node to this run. Qwen4's 68 GB of weights are held in memory (the
+# `hf` volume), not on the node's disk, which the cluster's other images share. Every pod stops itself after eight hours
 # (activeDeadlineSeconds), whether or not the run is finished; agree the window with whoever else uses the GPUs before
 # applying.
 #
@@ -33,7 +34,7 @@ spec:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-base"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -57,10 +58,12 @@ spec:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-q4"]
-      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 160Gi, ephemeral-storage: 90Gi}}
-      volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
+      env: [{name: HF_HOME, value: /hf}]
+      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 240Gi, ephemeral-storage: 10Gi}}
+      volumeMounts: [{name: code, mountPath: /code}, {name: hf, mountPath: /hf}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
+    - {name: hf, emptyDir: {medium: Memory, sizeLimit: 80Gi}}
     - {name: shm, emptyDir: {medium: Memory, sizeLimit: 32Gi}}
 ---
 apiVersion: v1
@@ -84,7 +87,7 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 30Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -112,7 +115,7 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 30Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -137,7 +140,7 @@ spec:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -162,7 +165,7 @@ spec:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 20Gi}}
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
