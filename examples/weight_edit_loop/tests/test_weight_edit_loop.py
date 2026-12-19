@@ -15,7 +15,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE))  # appended: this directory has a tests/ package that must not shadow the repository's
 sys.path.insert(0, str(ROOT / "src"))
 
 import editor  # noqa: E402
