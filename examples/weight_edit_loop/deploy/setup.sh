@@ -37,7 +37,10 @@ PY
   hf download "$BASE_REPO" --revision "$BASE_REV" --local-dir /work/base >/dev/null 2>&1 \
     || huggingface-cli download "$BASE_REPO" --revision "$BASE_REV" --local-dir /work/base >/dev/null
   find /work/base -maxdepth 1 -name .cache -exec rm -r {} +
-  exec python3 /code/worker.py --base /work/base --dev /work/sets/dev.jsonl --work /work/run --port 8000 \
+  # run from a private copy: the editor's whole trajectory uses one version of the code, whatever happens to the
+  # ConfigMap meanwhile
+  mkdir -p /opt/wsp && cp -L /code/*.py /opt/wsp/
+  exec python3 /opt/wsp/worker.py --base /work/base --dev /work/sets/dev.jsonl --work /work/run --port 8000 \
     --forward-budget "${FORWARD_BUDGET}" --python-budget "${PYTHON_BUDGET}" --max-tokens 4096 \
     --frozen 'embed_tokens' --frozen 'lm_head' --frozen 'visual' --frozen '(^|\.)mtp\.'
   ;;

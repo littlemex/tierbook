@@ -426,3 +426,14 @@ def test_a_refused_connection_to_the_worker_is_retried_and_nothing_else_is():
     with pytest.raises(Exception) as e:
         editor.call_worker(f"http://127.0.0.1:{port}", "status", {}, refused_retries=2, wait=0.01)
     assert isinstance(getattr(e.value, "reason", None), ConnectionRefusedError)
+
+
+def test_an_evaluation_that_could_not_run_is_not_counted(tiny_worker, tmp_path):
+    broken = tmp_path / "broken_gen.py"
+    broken.write_text("import sys\nsys.exit('no gen')\n")
+    good = tiny_worker.gen_cmd
+    tiny_worker.gen_cmd = [sys.executable, str(broken)]
+    r = tiny_worker.evaluate({"n": 1})
+    assert not r["ok"] and r["forward_used"] == 0 and "not counted" in r["error"]
+    tiny_worker.gen_cmd = good
+    assert tiny_worker.evaluate({"n": 1})["ok"]

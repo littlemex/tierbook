@@ -35,7 +35,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+# not resolve(): a mounted ConfigMap is a symlink into a timestamped directory that a later update removes
+HERE = Path(os.path.abspath(__file__)).parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 import sets  # noqa: E402
@@ -182,7 +183,10 @@ class Worker:
         t0 = time.time()
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0:
-            return {"ok": False, "error": p.stderr[-4000:], "forward_used": self.forward_used}
+            # the pass did not run to the end: nothing was learned from it, so it is not counted
+            self.forward_used -= 1
+            return {"ok": False, "error": "the evaluation did not run and was not counted: " + p.stderr[-4000:],
+                    "forward_used": self.forward_used}
         rows = [json.loads(line) for line in out_path.read_text().splitlines() if line.strip()]
         for r in rows:
             # cut off at the token limit counts as wrong, as the final grader counts it
