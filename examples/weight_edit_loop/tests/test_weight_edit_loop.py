@@ -336,3 +336,82 @@ def test_a_cut_off_answer_is_rejected_even_when_its_last_number_is_right():
 def test_a_multiple_choice_answer_is_never_read_from_prose_words():
     assert sets.extract("The answer is (C), as I argued.", "mc") == "C"
     assert sets.extract("I think a lot about it", "mc") is None
+
+
+# --- the shared-node window ------------------------------------------------------------------------------------------
+
+def _render():
+    pytest.importorskip("yaml")
+    sys.path.append(str(HERE / "deploy"))
+    import render
+    return render
+
+
+def _end(now: float, hours: float) -> str:
+    from datetime import datetime, timedelta, timezone
+    jst = timezone(timedelta(hours=9))
+    return (datetime.fromtimestamp(now, jst) + timedelta(hours=hours)).isoformat()
+
+
+def test_the_shipped_manifest_renders_onto_one_node_with_at_most_five_gpus():
+    render = _render()
+    text = (HERE / "deploy" / "wsp.yaml").read_text()
+    now = 1_800_000_000.0
+    gpus = {}
+    for phase in ("edit", "serve-edited"):
+        docs, deadline = render.render(text, "ip-10-0-0-1.example.internal", _end(now, 12), phase, now=now)
+        assert deadline == 28800
+        pods = [d for d in docs if d["kind"] == "Pod"]
+        assert all(d["spec"]["nodeSelector"] == {"kubernetes.io/hostname": "ip-10-0-0-1.example.internal"} for d in pods)
+        assert all("affinity" not in d["spec"] for d in pods)
+        gpus[phase] = sum(int(d["spec"]["containers"][0]["resources"]["requests"]["nvidia.com/gpu"]) for d in pods)
+    assert gpus == {"edit": 5, "serve-edited": 2}
+
+
+def test_the_pods_stop_before_the_window_ends_and_a_late_start_is_refused():
+    render = _render()
+    text = (HERE / "deploy" / "wsp.yaml").read_text()
+    now = 1_800_000_000.0
+    _, deadline = render.render(text, "node-a", _end(now, 3), "serve-edited", now=now)
+    assert deadline == 3 * 3600 - 30 * 60
+    with pytest.raises(render.Refused):
+        render.render(text, "node-a", _end(now, 0.75), "edit", now=now)
+    with pytest.raises(render.Refused):
+        render.render(text, "node-a", "2026-12-20T12:00:00", "edit", now=now)
+    with pytest.raises(render.Refused):
+        render.render(text, "Node A; rm", _end(now, 8), "edit", now=now)
+
+
+def _pod(resources, env=None, tolerations=None):
+    c = {"name": "main", "image": "x", "resources": resources}
+    if env is not None:
+        c["env"] = env
+    return {"kind": "Pod", "metadata": {"name": "p"},
+            "spec": {"tolerations": tolerations or [{"key": "nvidia.com/gpu", "operator": "Exists",
+                                                     "effect": "NoSchedule"}], "containers": [c]}}
+
+
+def test_a_pod_without_a_gpu_request_must_hide_the_gpus_and_every_pod_sets_limits():
+    render = _render()
+    base = {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "1Gi"}
+    with pytest.raises(render.Refused):
+        render.check_pod(_pod({"requests": dict(base), "limits": dict(base)}))
+    render.check_pod(_pod({"requests": dict(base), "limits": dict(base)},
+                          env=[{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}]))
+    with pytest.raises(render.Refused):
+        render.check_pod(_pod({"requests": dict(base, **{"nvidia.com/gpu": 1}), "limits": {"nvidia.com/gpu": 1}}))
+    with pytest.raises(render.Refused):
+        render.check_pod(_pod({"limits": dict(base, **{"nvidia.com/gpu": 1}), "requests": dict(base)}))
+    with pytest.raises(render.Refused):
+        g = dict(base, **{"nvidia.com/gpu": 1})
+        render.check_pod(_pod({"requests": g, "limits": g}, tolerations=[{"operator": "Exists"}]))
+
+
+def test_the_editor_starts_no_turn_after_its_stop_time_and_still_finishes(tmp_path):
+    model = StubModel([[("evaluate", {"n": 8})]] * 5)
+    w = StubWorker(forward_budget=10)
+    s = editor.run(_args(tmp_path, stop_at="2000-01-01T00:00:00+09:00"), model, w)
+    assert s["stop"].startswith("time limit") and model.requests == []
+    assert ("finish", {"note": "closed by the loop: " + s["stop"]}) in w.calls
+    with pytest.raises(SystemExit):
+        editor.run(_args(tmp_path, stop_at="2000-01-01T00:00:00", out=str(tmp_path / "b")), model, w)

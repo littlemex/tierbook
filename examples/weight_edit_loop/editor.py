@@ -22,6 +22,7 @@ import hashlib
 import json
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 SYSTEM = """You are editing the weights of a small language model directly. There is no gradient and no training: \
@@ -119,10 +120,19 @@ def run(a, client, worker=call_worker) -> dict:
     extra = json.loads(a.extra) if a.extra else None
     transcript = open(out / "transcript.jsonl", "a")
     stop, finish_result, turns = None, None, 0
+    stop_at = None
+    if getattr(a, "stop_at", ""):
+        when = datetime.fromisoformat(a.stop_at)
+        if when.tzinfo is None:
+            raise SystemExit(f"--stop-at {a.stop_at!r} has no UTC offset")
+        stop_at = when.timestamp()
     next_turn_worst = a.max_output_tokens * float(bill.price["outputTokens"]) / 1e6
     while stop is None:
         if turns >= a.max_turns:
             stop = "max turns"
+            break
+        if stop_at is not None and time.time() >= stop_at:
+            stop = f"time limit {a.stop_at}"
             break
         turns += 1
         if a.cache_point:
@@ -232,6 +242,7 @@ def main(argv=None) -> int:
     p.add_argument("--max-output-tokens", type=int, default=32000)
     p.add_argument("--extra", default="", help="JSON for additionalModelRequestFields")
     p.add_argument("--cache-point", action="store_true", help="mark the newest message as a prompt-cache point")
+    p.add_argument("--stop-at", default="", help="ISO time with offset; no new turn starts after it and the loop finishes")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     import boto3

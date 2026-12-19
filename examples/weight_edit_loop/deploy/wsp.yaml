@@ -3,11 +3,14 @@
 # (1 GPU each). Phase "serve-edited": two clean servers for the edited weights (1 GPU each), started after the workers
 # are gone. Apply a phase with `-l wsp/phase=<phase>`.
 #
-# All pods ask for whole GPUs, tolerate only the GPU taint, and must sit on the same node as the other pods of this
-# example, so a shared cluster loses at most one node to this run. Qwen4's 68 GB of weights are held in memory (the
-# `hf` volume), not on the node's disk, which the cluster's other images share. Every pod stops itself after eight hours
-# (activeDeadlineSeconds), whether or not the run is finished; agree the window with whoever else uses the GPUs before
-# applying.
+# Every pod asks for whole GPUs explicitly, tolerates only the GPU taint, and is pinned to one node by hostname, so a
+# shared cluster lends this run part of one node and nothing else. Requests equal limits for CPU, memory and disk, so
+# the run cannot squeeze other work on that node. Qwen4's 68 GB of weights are held in memory (the `hf` volume, counted
+# against the pod's memory limit), not on the node's disk, which the cluster's other images share.
+#
+# Do not apply this file as it is: `render.py` fills in the node (WSP_NODE) and shortens activeDeadlineSeconds so that
+# every pod stops itself before the agreed window ends, and refuses a pod that neither requests a GPU nor hides them.
+# Agree the window with whoever else uses the GPUs first.
 #
 # The code comes from a ConfigMap built from this directory (see README.md). Model revisions, dataset revisions and
 # the image are pinned: an arm is what answered, and "the tip of main" names nothing.
@@ -26,15 +29,14 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-base"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
+        limits: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -50,16 +52,15 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-q4"]
       env: [{name: HF_HOME, value: /hf}]
-      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 240Gi, ephemeral-storage: 10Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 2, cpu: "16", memory: 240Gi, ephemeral-storage: 10Gi}
+        limits: {nvidia.com/gpu: 2, cpu: "16", memory: 240Gi, ephemeral-storage: 10Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: hf, mountPath: /hf}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -76,10 +77,7 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
@@ -87,7 +85,9 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 1, cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}
+        limits: {nvidia.com/gpu: 1, cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -104,10 +104,7 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
@@ -115,7 +112,9 @@ spec:
       env:
         - {name: FORWARD_BUDGET, value: "50"}
         - {name: PYTHON_BUDGET, value: "150"}
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 1, cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}
+        limits: {nvidia.com/gpu: 1, cpu: "8", memory: 64Gi, ephemeral-storage: 15Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -132,15 +131,14 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
+        limits: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
@@ -157,15 +155,14 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: 28800
   tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
-  affinity:
-    podAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        - {labelSelector: {matchLabels: {app.kubernetes.io/part-of: tierbook-wsp}}, topologyKey: kubernetes.io/hostname}
+  nodeSelector: {kubernetes.io/hostname: WSP_NODE}
   containers:
     - name: main
       image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
       command: ["bash", "/code/setup.sh", "serve-edited"]
-      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}}
+      resources:
+        requests: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
+        limits: {nvidia.com/gpu: 1, cpu: "8", memory: 48Gi, ephemeral-storage: 10Gi}
       volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
   volumes:
     - {name: code, configMap: {name: wsp-code}}
