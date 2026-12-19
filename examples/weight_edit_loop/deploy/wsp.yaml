@@ -1,0 +1,109 @@
+# The weight-edit loop on one multi-GPU node: two editing workers, the unedited 0.8B, and Qwen4-35B-A3B as the large
+# arm. Every pod asks for whole GPUs and tolerates any taint, so the scheduler places them on the GPU node and nowhere
+# else; add a nodeSelector for your own pool if the cluster has more than one kind of GPU node.
+#
+# The code comes from a ConfigMap built from this directory:
+#   kubectl create configmap wsp-code --from-file=examples/weight_edit_loop/sets.py \
+#     --from-file=examples/weight_edit_loop/worker.py --from-file=examples/weight_edit_loop/gen.py \
+#     --from-file=examples/weight_edit_loop/measure.py --from-file=examples/weight_edit_loop/deploy/setup.sh
+#
+# Model revisions and the image are pinned: an arm is what answered, and "the tip of main" names nothing.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wsp-q35-base
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q35-base}
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: vllm
+      image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+      command: ["bash", "-c"]
+      args:
+        - >-
+          vllm serve Qwen/Qwen3.5-0.8B --revision 2fc06364715b967f1860aea9cf38778875588b17
+          --served-model-name q35-base --reasoning-parser qwen3 --max-model-len 8192
+          --gpu-memory-utilization 0.85 --limit-mm-per-prompt '{"image":0,"video":0}' --port 8000
+      ports: [{containerPort: 8000}]
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 48Gi}}
+      volumeMounts: [{name: code, mountPath: /code}, {name: shm, mountPath: /dev/shm}]
+  volumes:
+    - {name: code, configMap: {name: wsp-code}}
+    - {name: shm, emptyDir: {medium: Memory, sizeLimit: 8Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wsp-q4
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: q4}
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: vllm
+      image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+      command: ["bash", "-c"]
+      args:
+        - >-
+          vllm serve Qwen/Qwen4-35B-A3B-FP8 --revision 96ea0a8503cae69ab63ba4710bce595e50d2998e
+          --served-model-name q4 --tensor-parallel-size 2 --reasoning-parser qwen3 --max-model-len 16384
+          --gpu-memory-utilization 0.90 --port 8000
+      ports: [{containerPort: 8000}]
+      resources: {limits: {nvidia.com/gpu: 2}, requests: {cpu: "16", memory: 160Gi}}
+      volumeMounts: [{name: shm, mountPath: /dev/shm}]
+  volumes:
+    - {name: shm, emptyDir: {medium: Memory, sizeLimit: 32Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wsp-worker-astra
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-astra}
+spec: &worker
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: worker
+      image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+      command: ["bash", "/code/setup.sh", "worker"]
+      env:
+        - {name: FORWARD_BUDGET, value: "50"}
+        - {name: PYTHON_BUDGET, value: "150"}
+      ports: [{containerPort: 8000}, {containerPort: 8001}]
+      resources: {limits: {nvidia.com/gpu: 1}, requests: {cpu: "8", memory: 64Gi}}
+      volumeMounts: [{name: code, mountPath: /code}, {name: work, mountPath: /work}, {name: shm, mountPath: /dev/shm}]
+  volumes:
+    - {name: code, configMap: {name: wsp-code}}
+    - {name: work, emptyDir: {}}
+    - {name: shm, emptyDir: {medium: Memory, sizeLimit: 8Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wsp-worker-opus
+  labels: {app.kubernetes.io/part-of: tierbook-wsp, wsp/arm: worker-opus}
+spec: *worker
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wsp-q35-base, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+spec: {selector: {wsp/arm: q35-base}, ports: [{port: 8000, targetPort: 8000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wsp-q4, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+spec: {selector: {wsp/arm: q4}, ports: [{port: 8000, targetPort: 8000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wsp-edited-astra, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+spec: {selector: {wsp/arm: worker-astra}, ports: [{port: 8000, targetPort: 8001}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wsp-edited-opus, labels: {app.kubernetes.io/part-of: tierbook-wsp}}
+spec: {selector: {wsp/arm: worker-opus}, ports: [{port: 8000, targetPort: 8001}]}

@@ -1,0 +1,93 @@
+{
+ "q35-0.8b-think": {
+  "base_url": "http://wsp-q35-base:8000/v1",
+  "model": "q35-base",
+  "harness": "q35/think-t0.6-p0.95-k20-max4096",
+  "body": {
+   "chat_template_kwargs": {
+    "enable_thinking": true
+   },
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "max_tokens": 4096,
+   "seed": 0
+  }
+ },
+ "q35-0.8b-nothink": {
+  "base_url": "http://wsp-q35-base:8000/v1",
+  "model": "q35-base",
+  "harness": "q35/nothink-t0.7-p0.8-k20-max4096",
+  "body": {
+   "chat_template_kwargs": {
+    "enable_thinking": false
+   },
+   "temperature": 0.7,
+   "top_p": 0.8,
+   "top_k": 20,
+   "max_tokens": 4096,
+   "seed": 0
+  }
+ },
+ "q35-0.8b-wsp-astra": {
+  "base_url": "http://wsp-edited-astra:8000/v1",
+  "model": "edited",
+  "harness": "q35/think-t0.6-p0.95-k20-max4096",
+  "body": {
+   "chat_template_kwargs": {
+    "enable_thinking": true
+   },
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "max_tokens": 4096,
+   "seed": 0
+  }
+ },
+ "q35-0.8b-wsp-opus": {
+  "base_url": "http://wsp-edited-opus:8000/v1",
+  "model": "edited",
+  "harness": "q35/think-t0.6-p0.95-k20-max4096",
+  "body": {
+   "chat_template_kwargs": {
+    "enable_thinking": true
+   },
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "max_tokens": 4096,
+   "seed": 0
+  }
+ },
+ "qwen4-35b-a3b-low": {
+  "base_url": "http://wsp-q4:8000/v1",
+  "model": "q4",
+  "harness": "q4/low-t1.0-p0.95-k20-max8192",
+  "body": {
+   "chat_template_kwargs": {
+    "reasoning_effort": "low"
+   },
+   "temperature": 1.0,
+   "top_p": 0.95,
+   "top_k": 20,
+   "max_tokens": 8192,
+   "seed": 0
+  }
+ },
+ "qwen4-35b-a3b-off": {
+  "base_url": "http://wsp-q4:8000/v1",
+  "model": "q4",
+  "harness": "q4/off-t0.7-p0.8-k20-pp1.5-max8192",
+  "body": {
+   "chat_template_kwargs": {
+    "reasoning_effort": "off"
+   },
+   "temperature": 0.7,
+   "top_p": 0.8,
+   "top_k": 20,
+   "presence_penalty": 1.5,
+   "max_tokens": 8192,
+   "seed": 0
+  }
+ }
+}
